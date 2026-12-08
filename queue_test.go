@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	laravel "go.laravel.com"
@@ -971,6 +972,44 @@ func TestQueueCommandsReportWhatTheyCouldNotDo(t *testing.T) {
 		for _, command := range []string{"queue:failed", "queue:flush"} {
 			discarding.Command(command).AssertSuccessful().AssertErrorOutputContains("Failed jobs aren't kept. ")
 		}
+	})
+}
+
+type waitingNoteJob struct{ Key string }
+
+func (j waitingNoteJob) Handle(context.Context) error {
+	time.Sleep(2 * time.Second)
+	note(j.Key, "finished")
+
+	return nil
+}
+
+func TestTheWorkerDoesNotClaimAnotherJobAfterMaxTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := laraveltest.Config()
+		cfg.Database.URL = "sqlite::memory:"
+		cfg.Queue.Default = "database"
+		client := laraveltest.New(t, laravel.Options{
+			Config:  cfg,
+			Drivers: []db.Driver{sqlite.Driver},
+			Jobs:    []any{waitingNoteJob{}, noteJob{}},
+		})
+		if err := queue.CreateTables(client.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		key := noteKey(t)
+		if _, err := queue.Bulk(client.Context(), waitingNoteJob{Key: key}, noteJob{Key: key, Note: "next"}); err != nil {
+			t.Fatal(err)
+		}
+
+		client.Command("queue:work --max-time=1").AssertSuccessful()
+
+		if got := noted(key); !slices.Equal(got, []string{"finished"}) {
+			t.Errorf("the worker ran %q, want only the first job to finish", got)
+		}
+		client.AssertDatabaseCount("jobs", 1)
+		client.AssertDatabaseHas("jobs", db.Values{"attempts": 0})
 	})
 }
 

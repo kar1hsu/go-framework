@@ -139,6 +139,12 @@ loop:
 			printing.Unlock()
 			break
 		}
+		// The deadline may have passed while waiting for a slot or checking signals.
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			<-slots
+			break
+		}
+
 		var job queue.Reserved
 		err = nil
 		if len(unpaused) > 0 {
