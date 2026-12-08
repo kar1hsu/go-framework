@@ -977,8 +977,12 @@ func TestQueueCommandsReportWhatTheyCouldNotDo(t *testing.T) {
 
 type waitingNoteJob struct{ Key string }
 
-func (j waitingNoteJob) Handle(context.Context) error {
-	time.Sleep(2 * time.Second)
+func (j waitingNoteJob) Handle(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(2 * time.Second):
+	}
 	note(j.Key, "finished")
 
 	return nil
@@ -1011,6 +1015,59 @@ func TestTheWorkerDoesNotClaimAnotherJobAfterMaxTime(t *testing.T) {
 		client.AssertDatabaseCount("jobs", 1)
 		client.AssertDatabaseHas("jobs", db.Values{"attempts": 0})
 	})
+}
+
+type blockingQueueDriver struct{ queue.Driver }
+
+func (d blockingQueueDriver) Reserve(ctx context.Context, queues []string) (queue.Reserved, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(2 * time.Second):
+		return d.Driver.Reserve(ctx, queues)
+	}
+}
+
+func TestTheWorkerStopsABlockingReserveAtMaxTime(t *testing.T) {
+	for _, flags := range []string{"", " --stop-when-empty"} {
+		t.Run("queue:work"+flags, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				cfg := laraveltest.Config()
+				cfg.Database.URL = "sqlite::memory:"
+				cfg.Queue.Default = "database"
+				driver := &blockingQueueDriver{}
+				client := laraveltest.New(t, laravel.Options{
+					Config:  cfg,
+					Drivers: []db.Driver{sqlite.Driver},
+					Jobs:    []any{noteJob{}},
+					QueueConnections: map[string]queue.Connection{
+						"blocking": {Driver: driver, Queue: "default"},
+					},
+				})
+				if err := queue.CreateTables(client.Context()); err != nil {
+					t.Fatal(err)
+				}
+				driver.Driver = queue.NewDatabaseDriver(db.From(client.Context()), "jobs")
+
+				key := noteKey(t)
+				if _, err := queue.Dispatch(client.Context(), noteJob{Key: key, Note: "late"}); err != nil {
+					t.Fatal(err)
+				}
+
+				started := time.Now()
+				client.Command("queue:work blocking --max-time=1" + flags).AssertSuccessful().
+					AssertErrorOutputMissing("couldn't reserve a job")
+				if elapsed := time.Since(started); elapsed != time.Second {
+					t.Errorf("the worker ran for %s, want 1s", elapsed)
+				}
+				if got := noted(key); len(got) != 0 {
+					t.Errorf("the worker ran %q, want no job claimed after max-time", got)
+				}
+				client.AssertDatabaseCount("jobs", 1)
+				client.AssertDatabaseHas("jobs", db.Values{"attempts": 0})
+			})
+		})
+	}
 }
 
 func TestARestartSignalStopsTheWorker(t *testing.T) {

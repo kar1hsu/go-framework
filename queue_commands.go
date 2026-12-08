@@ -100,11 +100,13 @@ func (w *queueWorkCommand) Run(ctx context.Context, c *console.Console) error {
 		w.app.finishTicks(ctx, ticking, host, c.Warnf)
 	}()
 
-	var deadline time.Time
+	workerCtx := ctx
 	if w.maxTime > 0 {
-		deadline = time.Now().Add(time.Duration(w.maxTime) * time.Second)
+		var cancel context.CancelFunc
+		workerCtx, cancel = context.WithTimeout(ctx, time.Duration(w.maxTime)*time.Second)
+		defer cancel()
 	}
-	signals := newWorkerSignals(querylog.Quiet(ctx), w.app.cache, connection, queues)
+	signals := newWorkerSignals(querylog.Quiet(workerCtx), w.app.cache, connection, queues)
 	sleep := time.Duration(w.sleep) * time.Second
 	slots := make(chan struct{}, w.concurrency)
 	var running sync.WaitGroup
@@ -116,22 +118,26 @@ func (w *queueWorkCommand) Run(ctx context.Context, c *console.Console) error {
 
 	wait := func(d time.Duration) {
 		select {
-		case <-ctx.Done():
+		case <-workerCtx.Done():
 		case <-time.After(d):
 		}
 	}
 loop:
 	for {
-		if ctx.Err() != nil || (w.maxJobs > 0 && taken >= w.maxJobs) || (!deadline.IsZero() && !time.Now().Before(deadline)) {
+		if workerCtx.Err() != nil || (w.maxJobs > 0 && taken >= w.maxJobs) {
 			break
 		}
 		select {
 		case slots <- struct{}{}:
-		case <-ctx.Done():
+		case <-workerCtx.Done():
 			continue
 		}
+		if workerCtx.Err() != nil {
+			<-slots
+			break
+		}
 
-		restart, unpaused := signals.check(querylog.Quiet(ctx), c, &printing)
+		restart, unpaused := signals.check(querylog.Quiet(workerCtx), c, &printing)
 		if restart {
 			<-slots
 			printing.Lock()
@@ -139,8 +145,7 @@ loop:
 			printing.Unlock()
 			break
 		}
-		// The deadline may have passed while waiting for a slot or checking signals.
-		if !deadline.IsZero() && !time.Now().Before(deadline) {
+		if workerCtx.Err() != nil {
 			<-slots
 			break
 		}
@@ -148,12 +153,12 @@ loop:
 		var job queue.Reserved
 		err = nil
 		if len(unpaused) > 0 {
-			job, err = worker.Reserve(ctx, unpaused)
+			job, err = worker.Reserve(workerCtx, unpaused)
 		}
 		switch {
 		// A job reserved as the worker was told to stop already has an
 		// attempt counted, so it runs like the jobs in flight.
-		case ctx.Err() != nil && job == nil:
+		case workerCtx.Err() != nil && job == nil:
 			<-slots
 		case err != nil:
 			<-slots
