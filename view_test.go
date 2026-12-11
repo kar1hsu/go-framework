@@ -486,6 +486,43 @@ func TestAFormShowsAModelsValuesUntilItsSubmitted(t *testing.T) {
 		AssertSee(`value="go"><input type="checkbox" name="tags[]" value="php" checked><input type="checkbox" name="tags[]" value="rust" checked>`)
 }
 
+func TestSelectMenusMatchBooleanValues(t *testing.T) {
+	const enabled = `<select name="enabled"><option value="true" selected>Yes</option><option value="false">No</option></select><input type="checkbox" name="published" value="1" checked>`
+	const disabled = `<select name="enabled"><option value="true">Yes</option><option value="false" selected>No</option></select><input type="checkbox" name="published" value="1">`
+	for _, test := range []struct {
+		name    string
+		current bool
+		input   url.Values
+		want    string
+	}{
+		{"enabled", true, nil, enabled},
+		{"disabled", false, nil, disabled},
+		{"old input disables", true, url.Values{"enabled": {"false"}, "published": {"0"}}, disabled},
+		{"old input enables", false, url.Values{"enabled": {"true"}, "published": {"1"}}, enabled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := laraveltest.New(t, laravel.Options{
+				Views: fstest.MapFS{"form.html": {Data: []byte(
+					`<select name="enabled"><option value="true"{{if selected "enabled" true .}} selected{{end}}>Yes</option>` +
+						`<option value="false"{{if selected "enabled" "false" .}} selected{{end}}>No</option></select>` +
+						`<input type="checkbox" name="published" value="1"{{if checked "published" 1 .}} checked{{end}}>`,
+				)}},
+				Routes: laravel.Routes{Web: func(route *routing.Router, _ *config.Config) {
+					route.View("/settings", "form", test.current)
+					route.Post("/settings", func(*web.Request) *web.Response { return web.Back().WithInput() })
+				}},
+			}).WithoutRedirects().From("/settings")
+
+			if test.input != nil {
+				client.Post("/settings", test.input).AssertRedirect("/settings")
+			}
+			if got := client.Get("/settings").AssertOK().Body; got != test.want {
+				t.Errorf("form rendered %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 // failures is a testing.TB that keeps the failures reported to it, to test
 // assertions that should fail.
 type failures struct {
