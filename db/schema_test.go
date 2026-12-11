@@ -511,6 +511,11 @@ func TestSQLiteRenamesKeepIndexDefinitions(t *testing.T) {
 			`CREATE INDEX "products_sku_desc" on products (sku desc)`,
 		},
 		{
+			"case-insensitive name", "SKU_MIXED_CASE", "products_sku_mixed_case",
+			"create index Sku_Mixed_Case on products (sku desc)",
+			`CREATE INDEX "products_sku_mixed_case" on products (sku desc)`,
+		},
+		{
 			"quoted expression", "sku' folded index", `renamed "sku" index`,
 			"create unique index 'sku'' folded index' on products (lower(sku) collate nocase desc) where deleted_at is null",
 			`CREATE UNIQUE INDEX "renamed ""sku"" index" on products (lower(sku) collate nocase desc) where deleted_at is null`,

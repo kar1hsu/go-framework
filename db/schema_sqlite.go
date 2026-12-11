@@ -95,7 +95,7 @@ func (s *SchemaBuilder) sqliteInPlace(ctx context.Context, b *Blueprint, command
 		return nil, err
 	}
 	database := b.dialect.quotePart(schema) + "."
-	create, err := s.db.SelectOne[string](ctx, "select sql from "+database+"sqlite_master where type = 'index' and tbl_name = ? collate nocase and name = ? and sql is not null", b.table, command.name)
+	create, err := s.db.SelectOne[string](ctx, "select sql from "+database+"sqlite_master where type = 'index' and tbl_name = ? collate nocase and name = ? collate nocase and sql is not null", b.table, command.name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("db: `%s` has no index named `%s`", b.table, command.name)
 	}
@@ -106,7 +106,7 @@ func (s *SchemaBuilder) sqliteInPlace(ctx context.Context, b *Blueprint, command
 	// SQLite normalizes this prefix; the rest keeps expressions and predicates.
 	prefix, definition, ok := strings.Cut(create, " INDEX ")
 	name, rest := leadingIdentifierEndingAt(definition, " \t\r\n\f(/-")
-	if !ok || name != command.name || rest == "" {
+	if !ok || !strings.EqualFold(name, command.name) || rest == "" {
 		return nil, fmt.Errorf("db: the definition of index `%s` can't be read", command.name)
 	}
 	oldName := database + b.dialect.quotePart(command.name)
